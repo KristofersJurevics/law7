@@ -9,7 +9,6 @@ Tests cover:
 - Version history management
 """
 
-import pytest
 from datetime import date, datetime
 from unittest.mock import patch, MagicMock, Mock
 from sqlalchemy import text
@@ -211,13 +210,9 @@ class TestGetCurrentVersion:
 
         assert snapshot is None
 
-    @pytest.mark.skip(reason="Source code bug: VersionInfo missing repealed_date field")
     @patch("country_modules.russia.consolidation.version_manager.get_db_connection")
     def test_get_current_version_cached(self, mock_get_conn):
         """Test that current version can come from cache."""
-        # NOTE: This test is skipped because _version_info_to_snapshot
-        # tries to access version_info.repealed_date which doesn't exist
-        # on the VersionInfo dataclass
         manager = VersionManager()
         cache_key = "TK_RF:123"
         chain = AmendmentChain(article_number="123")
@@ -235,6 +230,27 @@ class TestGetCurrentVersion:
         # Should not call database (mock not called)
         mock_get_conn.assert_not_called()
         assert snapshot is not None
+        assert snapshot.repealed_date is None
+
+    @patch("country_modules.russia.consolidation.version_manager.get_db_connection")
+    def test_get_current_repealed_version_cached(self, mock_get_conn):
+        """A repeal date in a loaded chain must survive conversion from cache."""
+        repeal_date = date(2026, 2, 1)
+        mock_conn = mock_get_conn.return_value.__enter__.return_value
+        mock_conn.execute.return_value = [
+            (date(2026, 1, 1), "eo_repealed", True, True, "hash", repeal_date),
+        ]
+        manager = VersionManager()
+        manager.cache["TK_RF:123"] = manager.get_amendment_chain("TK_RF", "123")
+
+        snapshot = manager.get_current_version("TK_RF", "123")
+
+        mock_get_conn.assert_called_once()
+        query = mock_conn.execute.call_args.args[0]
+        assert "repealed_date" in str(query)
+        assert snapshot is not None
+        assert snapshot.is_repealed is True
+        assert snapshot.repealed_date == repeal_date
 
 
 class TestGetVersionOnDate:
@@ -287,8 +303,8 @@ class TestGetAmendmentChain:
     def test_get_amendment_chain(self, mock_get_conn):
         """Test getting full amendment chain."""
         mock_rows = [
-            (date(2025, 1, 1), "eo_old", False, False, "hash1"),
-            (date(2026, 1, 1), "eo_new", True, False, "hash2"),
+            (date(2025, 1, 1), "eo_old", False, False, "hash1", None),
+            (date(2026, 1, 1), "eo_new", True, False, "hash2", None),
         ]
         mock_result = MagicMock()
         mock_result.__iter__ = lambda self: iter(mock_rows)
